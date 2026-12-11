@@ -2365,6 +2365,19 @@ endif
 
 ifneq ($(KERNELRELEASE),)
 
+# Some stable kernels backported the removal of usb_driver.drvwrap.
+ifeq ($(CONFIG_USB_HCI),y)
+ifneq ($(shell grep -s 'struct usbdrv_wrap drvwrap;' $(srctree)/include/linux/usb.h),)
+ccflags-y += -DRTW_USB_HAS_DRVWRAP
+endif
+endif
+ifneq ($(shell grep -s '^struct cfg80211_ap_update {' $(srctree)/include/net/cfg80211.h),)
+ccflags-y += -DRTW_CFG80211_AP_UPDATE
+endif
+ifneq ($(shell grep -sF -A 2 '(*set_monitor_channel)' $(srctree)/include/net/cfg80211.h | grep 'struct net_device \*'),)
+ccflags-y += -DRTW_CFG80211_MONITOR_NETDEV
+endif
+
 ########### this part for *.mk ############################
 include $(src)/hal/phydm/phydm.mk
 

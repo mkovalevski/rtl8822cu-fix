@@ -5632,8 +5632,15 @@ exit:
 }
 
 static int cfg80211_rtw_change_beacon(struct wiphy *wiphy, struct net_device *ndev,
+#ifdef RTW_CFG80211_AP_UPDATE
+		struct cfg80211_ap_update *update)
+#else
 		struct cfg80211_beacon_data *info)
+#endif
 {
+#ifdef RTW_CFG80211_AP_UPDATE
+	struct cfg80211_beacon_data *info = &update->beacon;
+#endif
 	int ret = 0;
 	_adapter *adapter = (_adapter *)rtw_netdev_priv(ndev);
 
@@ -7135,6 +7142,9 @@ static void rtw_get_chbwoff_from_cfg80211_chan_def(
 #endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0)) */
 
 static int cfg80211_rtw_set_monitor_channel(struct wiphy *wiphy
+#ifdef RTW_CFG80211_MONITOR_NETDEV
+	, struct net_device *ndev
+#endif
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0))
 	, struct cfg80211_chan_def *chandef
 #else

@@ -2085,21 +2085,15 @@ void rtw_os_ndev_free(_adapter *adapter)
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 7, 8))
 static void rtw_ethtool_get_drvinfo(struct net_device *dev, struct ethtool_drvinfo *info)
 {
-	struct wireless_dev *wdev = NULL;
-	_adapter *padapter = NULL;
+	struct wireless_dev *wdev = dev->ieee80211_ptr;
+	struct device *bus_dev = wdev ? wiphy_dev(wdev->wiphy) : NULL;
+	_adapter *padapter = (_adapter *)rtw_netdev_priv(dev);
 	HAL_DATA_TYPE *hal_data = NULL;
 
-	wdev = dev->ieee80211_ptr;
-	if (wdev) {
-		strlcpy(info->driver, wiphy_dev(wdev->wiphy)->driver->name,
-			sizeof(info->driver));
-	} else {
-		strlcpy(info->driver, "N/A", sizeof(info->driver));
-	}
+	snprintf(info->driver, sizeof(info->driver), "%s",
+		 bus_dev && bus_dev->driver ? bus_dev->driver->name : "N/A");
+	snprintf(info->version, sizeof(info->version), "%s", DRIVERVERSION);
 
-	strlcpy(info->version, DRIVERVERSION, sizeof(info->version));
-
-	padapter = (_adapter *)rtw_netdev_priv(dev);
 	if (padapter) {
 		hal_data = GET_HAL_DATA(padapter);
 	}
@@ -2108,11 +2102,11 @@ static void rtw_ethtool_get_drvinfo(struct net_device *dev, struct ethtool_drvin
 		scnprintf(info->fw_version, sizeof(info->fw_version), "%d.%d",
 			  hal_data->firmware_version, hal_data->firmware_sub_version);
 	} else {
-		strlcpy(info->fw_version, "N/A", sizeof(info->fw_version));
+		snprintf(info->fw_version, sizeof(info->fw_version), "N/A");
 	}
 
-	strlcpy(info->bus_info, dev_name(wiphy_dev(wdev->wiphy)),
-		sizeof(info->bus_info));
+	snprintf(info->bus_info, sizeof(info->bus_info), "%s",
+		 bus_dev ? dev_name(bus_dev) : "N/A");
 }
 
 static const char rtw_ethtool_gstrings_sta_stats[][ETH_GSTRING_LEN] = {
