@@ -1,66 +1,107 @@
-Driver for rtl88x2cu devices, especially COMFAST CF-812AC V2.
+# Realtek RTL8822CU USB Wi‑Fi
 
-This driver is the replacement of kernel module `rtw88_8822cu` for better stability and performance.
+Модуль `88x2cu` на основе Realtek `v5.14.0.3-2-gba458274c.20220418` для адаптеров RTL8822CU. В таблице устройств есть COMFAST CF‑812AC V2 с USB ID `0bda:c812`. Если адаптер сначала виден как `0bda:1a2b`, дождитесь переключения в режим Wi‑Fi штатным `usb_modeswitch`.
 
-The original codebase of this driver failed to compile on kernel 6.6.9. I added some compatible code for linux kernel > 6.0. All of the modified code refer to https://github.com/cilynx/rtl88x2bu and https://github.com/morrownr/8821cu-20210916, thanks for them!
+Сборка проверена на Ubuntu x86_64 с ядрами `6.8.0-149-generic` и `5.15.0-208-generic`. Статус проверки на адаптере и разбор симптомов описаны в [отчёте](docs/validation.md).
 
-## tested device:
+## Установка через DKMS
 
-- COMFAST CF-812AC V2
-
-![img](https://i.ibb.co/HPLhGny/COMFAST-CF-812-AC-V2.jpg)
-
-lsusb:
-
-```console
-Bus 003 Device 002: ID 0bda:c812 Realtek Semiconductor Corp. 802.11ac NIC
-```
-
-## tested OS:
-
-- Linux debian unstable 6.6.9-amd64
-
-## install
-
-*Note: Driver power save option must be disabled, otherwise the throughput and latency will descend to a horrible extend. See [./88x2cu.conf](./88x2cu.conf)*.
-
-### dkms
+Нужны DKMS, `build-essential`, заголовки целевого ядра и `bc`. Для `6.8.0-149-generic` Ubuntu использовала GCC 12. При необходимости установите `gcc-12` до сборки.
 
 ```bash
-./dkms-install.sh
+sudo ./dkms-install.sh
+dkms status -m rtl88x2cu
+modinfo -F filename 88x2cu
 ```
-An editor will be prompted for `/etc/modprobe.d/88x2cu.conf` before finishing the installation, you can just close it if don't need to modify any settings.
 
-### without dkms
+Для другого установленного ядра передайте его версию, например `sudo ./dkms-install.sh 5.15.0-208-generic`. DKMS соберёт модуль при обновлении ядра, если у него есть подходящие заголовки и API совместим. `install.sh` использует ту же процедуру.
+
+Установка добавляет конфигурацию `/etc/modprobe.d/rtl88x2cu-staged.conf`. В ней `blacklist 88x2cu` откладывает автоматическую загрузку нового модуля по USB-алиасу. Текущая привязка адаптера, модули `rtw88` и настройки других сетевых устройств сохраняются. Пока модуль от Realtek уже загружен, USB-ядро может использовать его при повторном обнаружении адаптера. Для явного выбора драйвера используйте команды ниже.
+
+При включённом Secure Boot DKMS использует штатный механизм подписи Ubuntu. Проверьте `mokutil --sb-state` и `modinfo -F signer 88x2cu`. Если Ubuntu предложит зарегистрировать MOK, завершите регистрацию при следующей плановой перезагрузке. Переключение оформлено отдельной командой, которая сначала проверяет загрузку нового модуля.
+
+## Переключение одного адаптера
+
+Команда `check` показывает USB-интерфейс и текущий драйвер. Ниже указаны значения с проверяемого компьютера. При смене USB-порта найдите новый путь через `lsusb -t` и sysfs, затем проверьте его командой `check`.
 
 ```bash
-sudo bash ./install.sh
+./scripts/adapter.py check 7-1:1.0
 ```
 
-This adds a kernel module named `88x2cu` to `/lib/modules/YOUR_KERNEL_VER/kernel/drivers/net/wireless/88x2cu.ko`
-
-Don't forget to blacklist the original kernel module `rtw88_8822cu`:
+Следующие действия прервут Wi‑Fi. Выполняйте их из локального терминала или при наличии отдельного подключения. Запомните текущий драйвер для отката.
 
 ```bash
-sudo echo 'blacklist rtw88_8822cu' >> /etc/modprobe.d/88x2cu.conf
+sudo ./scripts/adapter.py vendor 7-1:1.0
+./scripts/adapter.py check 7-1:1.0
+nmcli device status
 ```
 
-Reboot.
+Скрипт загружает `88x2cu` и переключает привязку только указанного USB-интерфейса. Если привязка завершается ошибкой, скрипт пытается вернуть предыдущий драйвер. После успешной привязки подключитесь к своему профилю Wi‑Fi. Имя сетевого интерфейса после переключения проверьте через `check`.
 
-## uninstall
+### Энергосбережение
 
-### dkms
+| Параметр `88x2cu` | Значение для теста | Действие |
+| --- | --- | --- |
+| `rtw_power_mgnt` | `0` | Отключает LPS при подключении к точке доступа |
+| `rtw_ips_mode` | `0` | Отключает IPS в простое и до ассоциации |
+| `rtw_lps_level` | `0` | Исключает глубокие режимы LPS, если LPS включён отдельно |
+| `rtw_enusbss` | `0` | Отключает USB autosuspend со стороны драйвера. В стандартной сборке он также отключён через `CONFIG_USB_AUTOSUSPEND=n` |
+| `rtw_switch_usb_mode` | `0` | Сохраняет текущий режим USB |
+
+Параметры читаются при загрузке модуля и инициализации адаптера. Задайте их в `/etc/modprobe.d/rtl88x2cu-staged.conf` до пробной загрузки. Состояние `power/control=on` означает, что USB runtime autosuspend устройства отключён. Его можно проверить через `adapter.py check`. Значение `auto` разрешает USB autosuspend на уровне ядра. При необходимости задайте `on` для проверенного устройства, например `echo on | sudo tee /sys/bus/usb/devices/7-1/power/control`.
+
+## Проверка и восстановление
 
 ```bash
-./dkms-remove.sh
+iface=wlx90de80438e59
+./scripts/diagnose.sh "$iface" | tee wifi-diagnostics.log
 ```
 
-### without dkms
+Диагностику полезно снять при рабочем Wi‑Fi и повторить при отказе. Скрипт читает состояние интерфейса и отправляет короткие пинги через него. `iw` и `ethtool` дают частоту и версию прошивки, если установлены. Для полного системного журнала могут понадобиться права root. Перед передачей журнала проверьте, какие имена сетей и локальные адреса в нём видны.
+
+Для каждого доступного диапазона подключитесь к соответствующему профилю NetworkManager. Убедитесь в частоте активной сети и запустите 20 циклов пересканирования и переподключения. Тест рассчитан на обычный видимый SSID и IPv4-шлюз.
 
 ```bash
-sudo modprobe -r 88x2cu
-
-sudo make uninstall
+nmcli -f IN-USE,SSID,FREQ device wifi list ifname "$iface" --rescan no
+set -o pipefail
+./scripts/reconnect-test.sh "$iface" 20 2>&1 | tee wifi-reconnect.log
 ```
 
-*The original codebase is downloaded from [here](http://en.comfast.com.cn/uploadfile/2023/1030/20231030025136473.zip).*
+Скрипт проверяет появление SSID, активацию сохранённого профиля и пять ответов от шлюза в каждом цикле. В Bash `set -o pipefail` сохраняет ошибку скрипта в статусе конвейера.
+
+Для 30-минутной проверки отдельно выполните пинг шлюза. Одновременно передайте данные через Wi‑Fi, например скопируйте большой файл с устройства в локальной сети. После теста соберите диагностику и проверьте журнал с момента переключения.
+
+```bash
+gateway=$(ip -4 route show default dev "$iface" | awk '$2 == "via" {print $3; exit}')
+ping -4 -D -I "$iface" -i 1 -c 1801 -w 1810 "$gateway" | tee wifi-gateway.log
+```
+
+При зависании сначала сохраните диагностику. Для попытки восстановления из локального терминала можно сбросить USB-адаптер. Скрипт проверяет VID/PID, тип интерфейса и открытый USB-дескриптор, затем отправляет `USBDEVFS_RESET` только этому устройству на x86_64. Укажите актуальный USB-путь, если перемещали адаптер.
+
+```bash
+sudo ./scripts/adapter.py reset 7-1:1.0
+./scripts/adapter.py check 7-1:1.0
+```
+
+Если адаптер вернулся в режим `0bda:1a2b`, дождитесь переключения через `usb_modeswitch` или переподключите физически только Wi‑Fi-адаптер.
+
+## Откат и удаление
+
+На проверяемом компьютере исходный драйвер из DKMS называется `rtw_8822cu`. Для штатного драйвера Ubuntu используйте `rtw88_8822cu`, если именно он был привязан до теста.
+
+```bash
+sudo ./scripts/adapter.py rtw_8822cu 7-1:1.0
+./scripts/adapter.py check 7-1:1.0
+sudo ./dkms-remove.sh
+```
+
+Переключение на `rtw88` также прерывает Wi‑Fi. После него снова подключитесь к своему профилю. Удаление чистит версию `rtl88x2cu` из DKMS и её исходники. Если конфигурация была отредактирована, скрипт сохраняет её. Уже загруженный `88x2cu` остаётся в памяти до выгрузки или перезагрузки. Существующий модуль `rtw88` остаётся установленным.
+
+## Сборка без установки
+
+```bash
+make -j4 CC=x86_64-linux-gnu-gcc-12 KVER=6.8.0-149-generic
+modinfo ./88x2cu.ko
+```
+
+[Исходный форк joexzh](https://github.com/joexzh/rtl88x2cu-20220418) основан на исходниках из [архива COMFAST](http://en.comfast.com.cn/uploadfile/2023/1030/20231030025136473.zip).
