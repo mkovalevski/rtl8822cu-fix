@@ -1,107 +1,79 @@
-# Realtek RTL8822CU USB Wi‑Fi
+# Realtek RTL8822CU USB Wi-Fi driver for Ubuntu
 
-Модуль `88x2cu` на основе Realtek `v5.14.0.3-2-gba458274c.20220418` для адаптеров RTL8822CU. В таблице устройств есть COMFAST CF‑812AC V2 с USB ID `0bda:c812`. Если адаптер сначала виден как `0bda:1a2b`, дождитесь переключения в режим Wi‑Fi штатным `usb_modeswitch`.
+This fork packages Realtek's `88x2cu` USB Wi-Fi driver as a DKMS module and updates its USB and `cfg80211` APIs for newer Ubuntu kernels. It was tested with an RTL8822CU adapter with USB ID `0bda:c812`, an ID also used by the COMFAST CF-812AC V2.
 
-Сборка проверена на Ubuntu x86_64 с ядрами `6.8.0-149-generic` и `5.15.0-208-generic`. Статус проверки на адаптере и разбор симптомов описаны в [отчёте](docs/validation.md).
+## Why this fork exists
 
-## Установка через DKMS
+With `rtw88`, the test adapter could scan and join a network at boot, then lose access to the local gateway or fail to find the network after disconnecting. Kernel logs showed TX queue timeouts and firmware communication errors. The vendor driver offered an alternative, but its source failed to compile against Ubuntu's `6.8.0-149-generic` kernel.
 
-Нужны DKMS, `build-essential`, заголовки целевого ядра и `bc`. Для `6.8.0-149-generic` Ubuntu использовала GCC 12. При необходимости установите `gcc-12` до сборки.
+The vendor module builds on Ubuntu x86-64 kernels `6.8.0-149-generic` and `5.15.0-208-generic`. On `6.8.0-149-generic`, it bound to the `0bda:c812` adapter and passed an initial 5 GHz scan, reconnect, and gateway ping test. Longer reconnect and throughput tests are pending, and the original `rtw88` failure remains undiagnosed.
+
+## Install with DKMS
+
+Clone the repository on Ubuntu, install the build prerequisites, and run the installer. If you already have the repository, start from its directory.
 
 ```bash
+git clone https://github.com/mkovalevski/rtl8822cu-fix.git
+cd rtl8822cu-fix
+sudo apt install build-essential dkms bc python3 "linux-headers-$(uname -r)"
 sudo ./dkms-install.sh
 dkms status -m rtl88x2cu
 modinfo -F filename 88x2cu
 ```
 
-Для другого установленного ядра передайте его версию, например `sudo ./dkms-install.sh 5.15.0-208-generic`. DKMS соберёт модуль при обновлении ядра, если у него есть подходящие заголовки и API совместим. `install.sh` использует ту же процедуру.
+Ubuntu built `6.8.0-149-generic` with GCC 12. Install `gcc-12` if that compiler is missing locally. To build for another installed kernel, pass its release to the installer, for example `sudo ./dkms-install.sh 5.15.0-208-generic`. DKMS is configured to rebuild the module for compatible kernels with headers installed.
 
-Установка добавляет конфигурацию `/etc/modprobe.d/rtl88x2cu-staged.conf`. В ней `blacklist 88x2cu` откладывает автоматическую загрузку нового модуля по USB-алиасу. Текущая привязка адаптера, модули `rtw88` и настройки других сетевых устройств сохраняются. Пока модуль от Realtek уже загружен, USB-ядро может использовать его при повторном обнаружении адаптера. Для явного выбора драйвера используйте команды ниже.
+The installer places the module on disk and configures it for explicit loading. Your current driver stays bound during installation. If Secure Boot is enabled, follow Ubuntu's DKMS module signing and MOK enrollment prompts before switching. `modinfo -F signer 88x2cu` displays the module signer.
 
-При включённом Secure Boot DKMS использует штатный механизм подписи Ubuntu. Проверьте `mokutil --sb-state` и `modinfo -F signer 88x2cu`. Если Ubuntu предложит зарегистрировать MOK, завершите регистрацию при следующей плановой перезагрузке. Переключение оформлено отдельной командой, которая сначала проверяет загрузку нового модуля.
+## Switch the adapter to the vendor driver
 
-## Переключение одного адаптера
-
-Команда `check` показывает USB-интерфейс и текущий драйвер. Ниже указаны значения с проверяемого компьютера. При смене USB-порта найдите новый путь через `lsusb -t` и sysfs, затем проверьте его командой `check`.
+With the adapter connected, run `lsusb` and look for `0bda:c812`. Some units first appear as `0bda:1a2b` and need to switch to Wi-Fi mode through `usb_modeswitch`. To find the USB interface of an adapter that already has a network interface, use `nmcli device status`, then replace `wlan0` below with the adapter's interface name.
 
 ```bash
-./scripts/adapter.py check 7-1:1.0
+iface=wlan0
+usb_iface=$(basename "$(readlink -f "/sys/class/net/$iface/device")")
+./scripts/adapter.py check "$usb_iface"
 ```
 
-Следующие действия прервут Wi‑Fi. Выполняйте их из локального терминала или при наличии отдельного подключения. Запомните текущий драйвер для отката.
+Save the driver name reported by `check` for rollback. The USB interface should look like `7-1:1.0` and `check` should report `0bda:c812`. Switching temporarily disconnects Wi-Fi, so run it from a local terminal or over a separate network connection.
 
 ```bash
-sudo ./scripts/adapter.py vendor 7-1:1.0
-./scripts/adapter.py check 7-1:1.0
-nmcli device status
+sudo ./scripts/adapter.py vendor "$usb_iface"
+./scripts/adapter.py check "$usb_iface"
 ```
 
-Скрипт загружает `88x2cu` и переключает привязку только указанного USB-интерфейса. Если привязка завершается ошибкой, скрипт пытается вернуть предыдущий драйвер. После успешной привязки подключитесь к своему профилю Wi‑Fi. Имя сетевого интерфейса после переключения проверьте через `check`.
+A successful switch reports `driver=rtl88x2cu`. Reconnect to your Wi-Fi network and use the network interface shown after `net=` for the checks below. The staged configuration suppresses automatic loading of `88x2cu` by USB alias while keeping `rtw88` available for rollback. Repeat the explicit switch after reboot if the adapter comes up on `rtw88`.
 
-### Энергосбережение
+## Verify the connection
 
-| Параметр `88x2cu` | Значение для теста | Действие |
-| --- | --- | --- |
-| `rtw_power_mgnt` | `0` | Отключает LPS при подключении к точке доступа |
-| `rtw_ips_mode` | `0` | Отключает IPS в простое и до ассоциации |
-| `rtw_lps_level` | `0` | Исключает глубокие режимы LPS, если LPS включён отдельно |
-| `rtw_enusbss` | `0` | Отключает USB autosuspend со стороны драйвера. В стандартной сборке он также отключён через `CONFIG_USB_AUTOSUSPEND=n` |
-| `rtw_switch_usb_mode` | `0` | Сохраняет текущий режим USB |
-
-Параметры читаются при загрузке модуля и инициализации адаптера. Задайте их в `/etc/modprobe.d/rtl88x2cu-staged.conf` до пробной загрузки. Состояние `power/control=on` означает, что USB runtime autosuspend устройства отключён. Его можно проверить через `adapter.py check`. Значение `auto` разрешает USB autosuspend на уровне ядра. При необходимости задайте `on` для проверенного устройства, например `echo on | sudo tee /sys/bus/usb/devices/7-1/power/control`.
-
-## Проверка и восстановление
+Start with one reconnect cycle on a saved, visible NetworkManager Wi-Fi profile with an IPv4 gateway. Each cycle disconnects the adapter, rescans for the network, reconnects, and checks for five replies from the gateway.
 
 ```bash
-iface=wlx90de80438e59
-./scripts/diagnose.sh "$iface" | tee wifi-diagnostics.log
+iface=wlan0  # Replace with the name shown after net=.
+./scripts/reconnect-test.sh "$iface" 1
 ```
 
-Диагностику полезно снять при рабочем Wi‑Fi и повторить при отказе. Скрипт читает состояние интерфейса и отправляет короткие пинги через него. `iw` и `ethtool` дают частоту и версию прошивки, если установлены. Для полного системного журнала могут понадобиться права root. Перед передачей журнала проверьте, какие имена сетей и локальные адреса в нём видны.
-
-Для каждого доступного диапазона подключитесь к соответствующему профилю NetworkManager. Убедитесь в частоте активной сети и запустите 20 циклов пересканирования и переподключения. Тест рассчитан на обычный видимый SSID и IPv4-шлюз.
-
-```bash
-nmcli -f IN-USE,SSID,FREQ device wifi list ifname "$iface" --rescan no
-set -o pipefail
-./scripts/reconnect-test.sh "$iface" 20 2>&1 | tee wifi-reconnect.log
-```
-
-Скрипт проверяет появление SSID, активацию сохранённого профиля и пять ответов от шлюза в каждом цикле. В Bash `set -o pipefail` сохраняет ошибку скрипта в статусе конвейера.
-
-Для 30-минутной проверки отдельно выполните пинг шлюза. Одновременно передайте данные через Wi‑Fi, например скопируйте большой файл с устройства в локальной сети. После теста соберите диагностику и проверьте журнал с момента переключения.
+If that passes, repeat with `20` cycles. To check for traffic stalls after reconnection, run a separate gateway ping while using the connection normally.
 
 ```bash
 gateway=$(ip -4 route show default dev "$iface" | awk '$2 == "via" {print $3; exit}')
-ping -4 -D -I "$iface" -i 1 -c 1801 -w 1810 "$gateway" | tee wifi-gateway.log
+test -n "$gateway" && ping -4 -I "$iface" -c 1801 -w 1810 "$gateway"
 ```
 
-При зависании сначала сохраните диагностику. Для попытки восстановления из локального терминала можно сбросить USB-адаптер. Скрипт проверяет VID/PID, тип интерфейса и открытый USB-дескриптор, затем отправляет `USBDEVFS_RESET` только этому устройству на x86_64. Укажите актуальный USB-путь, если перемещали адаптер.
+If the failure returns, run `./scripts/diagnose.sh "$iface"` before switching back. Review the output for SSIDs and local addresses before sharing it.
+
+If the adapter stops responding, `sudo ./scripts/adapter.py reset "$usb_iface"` can reset that USB device on x86-64. Run it from a local terminal and check the binding again before reconnecting.
+
+## Roll back and uninstall
+
+Use the driver name recorded before the switch. It is usually `rtw88_8822cu` for Ubuntu's in-kernel driver or `rtw_8822cu` for the out-of-tree DKMS driver. Rollback temporarily disconnects Wi-Fi again.
 
 ```bash
-sudo ./scripts/adapter.py reset 7-1:1.0
-./scripts/adapter.py check 7-1:1.0
-```
-
-Если адаптер вернулся в режим `0bda:1a2b`, дождитесь переключения через `usb_modeswitch` или переподключите физически только Wi‑Fi-адаптер.
-
-## Откат и удаление
-
-На проверяемом компьютере исходный драйвер из DKMS называется `rtw_8822cu`. Для штатного драйвера Ubuntu используйте `rtw88_8822cu`, если именно он был привязан до теста.
-
-```bash
-sudo ./scripts/adapter.py rtw_8822cu 7-1:1.0
-./scripts/adapter.py check 7-1:1.0
+sudo ./scripts/adapter.py rtw88_8822cu "$usb_iface"
+./scripts/adapter.py check "$usb_iface"
 sudo ./dkms-remove.sh
 ```
 
-Переключение на `rtw88` также прерывает Wi‑Fi. После него снова подключитесь к своему профилю. Удаление чистит версию `rtl88x2cu` из DKMS и её исходники. Если конфигурация была отредактирована, скрипт сохраняет её. Уже загруженный `88x2cu` остаётся в памяти до выгрузки или перезагрузки. Существующий модуль `rtw88` остаётся установленным.
+Reconnect to your Wi-Fi network after the rollback. The removal script keeps a locally modified `/etc/modprobe.d/rtl88x2cu-staged.conf` so you can review or remove it separately.
 
-## Сборка без установки
-
-```bash
-make -j4 CC=x86_64-linux-gnu-gcc-12 KVER=6.8.0-149-generic
-modinfo ./88x2cu.ko
-```
-
-[Исходный форк joexzh](https://github.com/joexzh/rtl88x2cu-20220418) основан на исходниках из [архива COMFAST](http://en.comfast.com.cn/uploadfile/2023/1030/20231030025136473.zip).
+The vendor source and original Linux adaptation come from the [joexzh/rtl88x2cu-20220418 project](https://github.com/joexzh/rtl88x2cu-20220418).
